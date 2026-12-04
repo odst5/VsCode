@@ -105,6 +105,34 @@ h2, p, li {
   text-transform: uppercase;
 }
 
+/* Texte cliquable "Render" (à droite du nom de la police) : exporte le mot en image PNG */
+.render {
+  margin-left: 1.5em;                      /* espace entre le nom de la police et "Render" */
+  padding: 0;
+  border: none;                            /* on retire l'apparence de bouton : ça reste un simple texte */
+  background: none;
+  font: inherit;                           /* mêmes caractères que la légende */
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: var(--noir);
+  -webkit-text-fill-color: var(--noir);    /* la légende est "transparente" pour l'effet de halo : on rétablit ici une couleur pleine */
+  text-decoration: underline;              /* le soulignement montre que le texte est cliquable */
+  text-underline-offset: 4px;
+  cursor: pointer;
+  position: relative;                      /* "Render" reste toujours cliquable au-dessus du mot, même quand il est très étiré */
+  z-index: 1;
+}
+
+.render:hover {
+  color: var(--gris);                      /* au survol, le texte passe en gris */
+  -webkit-text-fill-color: var(--gris);
+}
+
+.render:focus-visible {
+  outline: 2px solid var(--noir);
+  outline-offset: 4px;
+}
+
 /* Curseurs */
 .reglages {
   display: grid;

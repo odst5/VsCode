@@ -31,7 +31,13 @@
       <div class="zone-mot">
         <h1 id="mot" class="mot" contenteditable="true" spellcheck="false" aria-label="Texte modifiable"></h1>
       </div>
-      <p id="legende" class="legende"></p>
+
+      <!-- Légende sous le mot, sur une seule ligne : le nom de la police (écrit par script.js)
+           suivi du texte cliquable "Render", qui télécharge le mot en image PNG à fond transparent -->
+      <p class="legende">
+        <span id="legende"></span>
+        <button type="button" id="render" class="render">Render</button>
+      </p>
 
       <!-- Définitions des réglages pour modifier le mot. Sliders disposés sous le texte, milieu bas de page -->
       <div class="reglages">
@@ -94,4 +100,4 @@
 </body>
 </html>
 
-<!-- Eliot MARTINEZ--PICQUE -hgfjhxsd L3 Information & Communication. Université d'Avignon-->
+<!-- Eliot MARTINEZ--PICQUE - L3 Information & Communication. Université d'Avignon-->

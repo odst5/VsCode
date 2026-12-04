@@ -34,6 +34,7 @@ const $ = (id) => document.getElementById(id);
 const mot = $("mot");                              // le grand mot (le titre <h1>)
 const zone = document.querySelector(".zone-mot");  // la zone qui contient le mot : sert à connaître la largeur disponible
 const legende = $("legende");                      // le petit texte sous le mot ("Police : NomDeLaPolice")
+const boutonRender = $("render");                  // le texte cliquable "Render", à droite du nom de la police (export PNG)
  
 // Les réglages que l'utilisateur manipule (curseurs et case à cocher)
 const graisse = $("graisse");
@@ -129,6 +130,24 @@ function calculerTaille() {
   mot.style.fontSize = (taille.value / 100) * tailleRef + "px";
 }
 
+// Ces trois fonctions donnent les réglages "extrêmes" du mot. Elles sont utilisées à la fois par l'écran
+// (fonction appliquer) et par l'export PNG (section 4), pour que l'image soit identique à ce qu'on voit.
+
+// Épaisseur du contour (en em) pour une position t du curseur de graisse (0 à 1) : 0 = pas de contour
+function contourPour(t) {
+  return t > SEUIL_GRAS ? ((t - SEUIL_GRAS) / (1 - SEUIL_GRAS)) ** 1.5 * CONTOUR_MAX : 0;
+}
+
+// Rayon de l'érosion (en em) pour une position t du curseur de graisse (0 à 1) : 0 = pas d'érosion
+function erosionPour(t) {
+  return t < SEUIL_FIN ? ((SEUIL_FIN - t) / SEUIL_FIN) * EROSION_MAX : 0;
+}
+
+// Facteur d'étirement d'un curseur d'étirement : -100 = divisé par ETIREMENT_MAX, 0 = 1 (aucun), +100 = multiplié par ETIREMENT_MAX
+function echelleEtirement(curseur) {
+  return ETIREMENT_MAX ** (curseur.value / 100);
+}
+
 // Affiche un "+" devant les valeurs positives (ex. : +25)
 function avecSigne(valeur) {
   return (valeur > 0 ? "+" : "") + valeur;
@@ -140,12 +159,8 @@ function appliquer() {
   const espace = Number(espacement.value);
 
   // Graisse extrême : au-delà de la graisse maximale de la police, on épaissit le contour des lettres.
-  if (t > SEUIL_GRAS) {
-    const contour = ((t - SEUIL_GRAS) / (1 - SEUIL_GRAS)) ** 1.5 * CONTOUR_MAX;
-    mot.style.webkitTextStroke = contour + "em var(--noir)";
-  } else {
-    mot.style.webkitTextStroke = "0";
-  }
+  const contour = contourPour(t);
+  mot.style.webkitTextStroke = contour > 0 ? contour + "em var(--noir)" : "0";
 
   // Italique (décoché = texte normal)
   mot.style.fontStyle = italique.checked ? "italic" : "normal";
@@ -156,13 +171,11 @@ function appliquer() {
 
   // Étirement : -100 = mot divisé par ETIREMENT_MAX, 0 = taille normale, +100 = mot multiplié par ETIREMENT_MAX.
   // Le mot est étiré depuis son centre et peut sortir de l'écran sur les côtés.
-  const echelleX = ETIREMENT_MAX ** (etirementH.value / 100);
-  const echelleY = ETIREMENT_MAX ** (etirementV.value / 100);
-  mot.style.transform = `scale(${echelleX}, ${echelleY})`;
+  mot.style.transform = `scale(${echelleEtirement(etirementH)}, ${echelleEtirement(etirementV)})`;
 
   // À l'autre bout, on grignote un peu les lettres pour obtenir des traits de quelques pixels
   // seulement. L'érosion s'applique sur le rendu final, ce qui évite les trous blancs aux endroits où les tracés de la police se chevauchent.
-  const rayon = t < SEUIL_FIN ? ((SEUIL_FIN - t) / SEUIL_FIN) * EROSION_MAX * parseFloat(mot.style.fontSize) : 0;
+  const rayon = erosionPour(t) * parseFloat(mot.style.fontSize);
   erosion.setAttribute("radius", rayon || 0);
   mot.style.filter = rayon > 0 ? "url(#grignote)" : "none";
 
@@ -330,3 +343,167 @@ italique.addEventListener("change", () => jouer(jouerToc));
   // Le double-clic remet le curseur à sa valeur de départ (sans clic) : on resynchronise le cran
   curseur.addEventListener("dblclick", () => { dernierCran = cran(); });
 });
+
+
+/* =========================================================
+   4. EXPORT PNG (texte cliquable "Render")
+   ========================================================= */
+
+// Principe : on redessine le mot dans un <canvas> invisible avec exactement les mêmes réglages que ceux affichés
+// (police, graisse, espacement, taille, étirements, italique, contour, érosion), puis on le télécharge en PNG.
+// Le fond du canvas n'est jamais rempli : l'image est donc transparente.
+
+const ECHELLE_EXPORT = 2;       // netteté du PNG : 2 = image deux fois plus grande que le mot affiché à l'écran
+const MARGE_EXPORT = 0.04;      // marge transparente autour du mot, en em (1 em = la taille des lettres)
+const PIXELS_MAX_EXPORT = 16e6; // limites des navigateurs : si l'image est trop grande, elle est automatiquement réduite
+const COTE_MAX_EXPORT = 16384;
+
+// Érosion : chaque pixel prend la transparence la plus forte parmi ses voisins (rayon rx en largeur, ry en hauteur).
+// C'est la même opération que le filtre SVG "feMorphology" utilisé à l'écran pour amincir les lettres.
+// "img" est l'image du canvas (ImageData) : elle est modifiée directement.
+function eroderAlpha(img, rx, ry) {
+  const { data, width: L, height: H } = img;
+  const horizontale = new Uint8ClampedArray(L * H); // transparence après la première passe (horizontale)
+
+  // Passe horizontale
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < L; x++) {
+      if (data[(y * L + x) * 4 + 3] === 0) continue; // pixel déjà transparent : rien à faire (gain de temps)
+      let mini = 255;
+      const debut = Math.max(0, x - rx);
+      const fin = Math.min(L - 1, x + rx);
+      for (let i = debut; i <= fin; i++) mini = Math.min(mini, data[(y * L + i) * 4 + 3]);
+      horizontale[y * L + x] = mini;
+    }
+  }
+
+  // Passe verticale (le résultat est écrit dans l'image)
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < L; x++) {
+      if (horizontale[y * L + x] === 0) { data[(y * L + x) * 4 + 3] = 0; continue; }
+      let mini = 255;
+      const debut = Math.max(0, y - ry);
+      const fin = Math.min(H - 1, y + ry);
+      for (let j = debut; j <= fin; j++) mini = Math.min(mini, horizontale[j * L + x]);
+      data[(y * L + x) * 4 + 3] = mini;
+    }
+  }
+}
+
+// Transforme un texte en morceau de nom de fichier : "Big Shoulders" -> "big-shoulders", "Élégance" -> "elegance"
+function pourNomDeFichier(texte) {
+  return texte.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+function exporterPng() {
+  // 1. On relit les réglages actuellement affichés à l'écran
+  const texte = police.majuscules ? mot.textContent.toUpperCase() : mot.textContent;
+  if (!texte.trim()) return;
+
+  const t = graisse.value / 100;
+  const px = parseFloat(mot.style.fontSize);                // taille des lettres à l'écran, en px
+  const poids = Math.round(parseFloat(mot.style.fontWeight));
+  const espace = Number(espacement.value) * px;             // espacement entre les lettres, en px
+  const contour = contourPour(t) * px;                      // épaisseur du contour (graisse extrême), en px
+  const sx = echelleEtirement(etirementH);                  // étirement horizontal
+  const sy = echelleEtirement(etirementV);                  // étirement vertical
+  const couleur = getComputedStyle(document.documentElement).getPropertyValue("--noir").trim();
+  const fonte = `${italique.checked ? "italic " : ""}${poids} ${px}px "${police.nom}", ${police.type}`;
+
+  // 2. Préparation du texte dans le canvas. Certains navigateurs ne savent pas espacer les lettres dans un canvas
+  //    (propriété letterSpacing) : dans ce cas on place les lettres une par une (voir plus bas).
+  const espacementNatif = "letterSpacing" in CanvasRenderingContext2D.prototype;
+  const lettres = Array.from(texte);
+  const preparer = (ctx) => {
+    ctx.font = fonte;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    if (espacementNatif) ctx.letterSpacing = espace + "px";
+  };
+
+  // Largeur du mot, espacement compris (en px, avant étirement)
+  const mesure = document.createElement("canvas").getContext("2d");
+  preparer(mesure);
+  const largeurMot = mesure.measureText(texte).width + (espacementNatif ? 0 : lettres.length * espace);
+
+  // 3. Taille de la zone de travail : le mot + une grande marge (pour l'italique, le contour...), étirée comme à l'écran.
+  //    Si elle dépasse les limites des navigateurs, on réduit la netteté (echelle) juste ce qu'il faut.
+  const demiLargeur = largeurMot / 2 + px;
+  const demiHauteur = px * 1.2;
+  const dimensions = (e) => [Math.ceil(2 * demiLargeur * sx * e), Math.ceil(2 * demiHauteur * sy * e)];
+  let echelle = ECHELLE_EXPORT;
+  let [L, H] = dimensions(echelle);
+  const reduction = Math.min(1, Math.sqrt(PIXELS_MAX_EXPORT / (L * H)), COTE_MAX_EXPORT / L, COTE_MAX_EXPORT / H);
+  if (reduction < 1) {
+    echelle *= reduction;
+    [L, H] = dimensions(echelle);
+  }
+
+  // 4. Dessin du mot (sans jamais remplir le fond : il reste transparent)
+  const toile = document.createElement("canvas");
+  toile.width = L;
+  toile.height = H;
+  const ctx = toile.getContext("2d", { willReadFrequently: true });
+  ctx.translate(L / 2, H / 2);            // on dessine depuis le centre, comme l'étirement à l'écran
+  ctx.scale(sx * echelle, sy * echelle);  // étirement + netteté
+  preparer(ctx);
+  ctx.fillStyle = couleur;
+  ctx.strokeStyle = couleur;
+  ctx.lineWidth = contour;
+  ctx.miterLimit = 4;
+
+  const x0 = -largeurMot / 2;
+  if (espacementNatif) {
+    ctx.fillText(texte, x0, 0);
+    if (contour > 0) ctx.strokeText(texte, x0, 0);
+  } else {
+    // Lettre par lettre : la position de chacune = largeur du début du mot (qui garde le crénage) + espacements
+    lettres.forEach((lettre, i) => {
+      const x = x0 + mesure.measureText(lettres.slice(0, i).join("")).width + i * espace;
+      ctx.fillText(lettre, x, 0);
+      if (contour > 0) ctx.strokeText(lettre, x, 0);
+    });
+  }
+
+  // 5. Érosion (graisse minimale) : le rayon est étiré comme le mot, puisque à l'écran l'étirement s'applique après l'érosion
+  const rayonX = Math.round(erosionPour(t) * px * sx * echelle);
+  const rayonY = Math.round(erosionPour(t) * px * sy * echelle);
+  const img = ctx.getImageData(0, 0, L, H);
+  if (rayonX > 0 || rayonY > 0) eroderAlpha(img, rayonX, rayonY);
+
+  // 6. Recadrage : on cherche le plus petit rectangle qui contient toutes les lettres (pixels non transparents)
+  const d = img.data;
+  let x1 = L, y1 = H, x2 = -1, y2 = -1;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < L; x++) {
+      if (d[(y * L + x) * 4 + 3] > 0) {
+        if (x < x1) x1 = x;
+        if (x > x2) x2 = x;
+        if (y < y1) y1 = y;
+        if (y > y2) y2 = y;
+      }
+    }
+  }
+  if (x2 < 0) return; // rien n'a été dessiné
+
+  ctx.putImageData(img, 0, 0); // on remet l'image (érodée) dans le canvas
+  const marge = Math.round(MARGE_EXPORT * px * echelle);
+  const w = x2 - x1 + 1;
+  const h = y2 - y1 + 1;
+  const sortie = document.createElement("canvas");
+  sortie.width = w + 2 * marge;
+  sortie.height = h + 2 * marge;
+  sortie.getContext("2d").drawImage(toile, x1, y1, w, h, marge, marge, w, h);
+
+  // 7. Téléchargement du fichier PNG (nom du fichier : ran-font-police-mot.png)
+  sortie.toBlob((blob) => {
+    const lien = document.createElement("a");
+    lien.href = URL.createObjectURL(blob);
+    lien.download = "ran-font-" + [police.nom, texte].map(pourNomDeFichier).filter(Boolean).join("-") + ".png";
+    lien.click();
+    setTimeout(() => URL.revokeObjectURL(lien.href), 1000);
+  }, "image/png");
+}
+
+// Un clic sur "Render" lance l'export
+boutonRender.addEventListener("click", exporterPng);
